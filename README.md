@@ -101,7 +101,8 @@
 
     **Package scan records** has a dedicated page, separate from batch entry and
     inventory. Scan package details and, if needed, capture the expiry label
-    close-up. The browser sends the image to the configured backend for
+    close-up; any readable batch number in either scan is also extracted. The
+    browser sends the image to the configured backend for
     in-memory RapidOCR; OCR text may be structured by the local Ollama model.
     Neither the image nor OCR text is saved. Review and edit the medicine name,
     batch number, and expiry date, then explicitly choose **Save scan record**.
@@ -110,16 +111,27 @@
     recognized, the scanner looks for a unique alphanumeric code on the same
     or an adjacent OCR line as the MFG/EXP section, while excluding dates and
     common medicine-strength values. Explicit `BATCH`/`B.NO` values take
-    precedence over `LOT` values and conflicting AI suggestions.
+    precedence over `LOT` values and conflicting AI suggestions. When OCR
+    places a brand-like value and a batch-like code after the label, nearby
+    candidates are compared rather than always taking the first line.
     Only those three reviewed values are stored in the pharmacy-scoped
     `package_scan_records` table, along with record ID, pharmacy ownership, and
     creation timestamp metadata. These records do not create or update medicine
     catalogue entries, inventory batches, stock quantities, or transactions.
+    Use **Create stock draft** beside a saved scan to open the batch form with
+    its batch number and expiry date prefilled; an unambiguous catalogue match
+    also selects the medicine. If no match is found, select the medicine
+    manually. Verify the scanned fields and enter supplier, quantity, and other
+    receipt details. Inventory changes only after **Save batch** succeeds; an
+    expired or otherwise invalid expiry/receipt date must be reviewed before
+    the batch can be saved.
     Medicine suggestions use the pharmacy catalogue and remain suggestions:
     fuzzy matches are never auto-selected. Month/year expiry values use the last
-    day of the month, and ambiguous numeric dates are not guessed. OCR/AI
-    suggestions can be wrong, so verify all three fields against the package
-    before saving. Install Ollama and run `ollama pull qwen2.5:3b` to enable local
+    day of the month, and ambiguous numeric dates are not guessed. If the
+    expiry label is unreadable but multiple dates are detected, the latest date
+    is offered as an expiry candidate for review. OCR/AI suggestions can be
+    wrong, so verify all three fields against the package before saving. Install
+    Ollama and run `ollama pull qwen2.5:3b` to enable local
     text structuring; `PACKAGE_AI_URL`, `PACKAGE_AI_MODEL`, and
     `PACKAGE_AI_TIMEOUT_SECONDS` configure it. Without Ollama, the scanner
     reports the issue and uses available OCR-only candidates.
