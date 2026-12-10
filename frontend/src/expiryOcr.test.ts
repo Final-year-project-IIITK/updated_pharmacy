@@ -100,6 +100,41 @@ describe('findExpiryCandidate', () => {
                 .toBe('A7F23');
         });
 
+        it('extracts the batch code following a split Batch No label in package OCR', () => {
+            expect(extractPackageTextFields(
+                'Batch No\nEXPD-0443\nNOV.2021\nMig. Date\nOCT.2023\n36-00\nMRP',
+            )).toMatchObject({
+                batchNumber: 'EXPD-0443',
+                expiry: { date: '2023-10-31' },
+            });
+            expect(extractPackageTextFields(
+                'Batch No.:\nEXPD-0443\nNOV.2021\nMfg.Date\nOCT-2023\n36.00\nExp.Date:',
+            ).batchNumber).toBe('EXPD-0443');
+        });
+
+        it('chooses the batch code instead of a nearby alphanumeric brand name', () => {
+            const text = [
+                'Enalapril Maleate Tablets IP5mg.',
+                'Mfg.Lic.No.:S-MNB/08/30',
+                'Batch No.',
+                'Enap-5',
+                'EXPD-0443',
+                'Mfg.Date',
+                'NOV.2021',
+                'Ethixin',
+                'OCT.2023',
+                '36.00',
+                'Exp.Date:',
+                'M.R.P.',
+            ].join('\n');
+
+            expect(extractPackageTextFields(text)).toMatchObject({
+                batchNumber: 'EXPD-0443',
+                expiry: { date: '2023-10-31' },
+                manufacturedOn: { date: '2021-11-01' },
+            });
+        });
+
         it('leaves the batch number unset when equally strong batch labels conflict', () => {
             expect(extractPackageTextFields('BATCH NO.PFT6160S\nBATCH: AB123456').batchNumber).toBeNull();
         });
@@ -127,8 +162,30 @@ describe('findExpiryCandidate', () => {
         });
     });
 
-    it('does not mistake the manufacturing date for the expiry date', () => {
-        expect(findExpiryCandidate('MFG 02/2024\n05/2027')).toBeNull();
+    it('uses the latest of multiple detected dates when the expiry label is unreadable', () => {
+        expect(findExpiryCandidate('MFG 02/2024\n05/2027')).toEqual({
+            date: '2027-05-31',
+            sourceText: 'Latest detected date: 05/2027',
+        });
+        expect(findExpiryCandidate('Batch No\nEXPD-0443\nNOV.2021\nMig. Date\nOCT.2023\n36-00\nMRP')).toEqual({
+            date: '2023-10-31',
+            sourceText: 'Latest detected date: OCT.2023',
+        });
+    });
+
+    it('does not infer expiry from a single unlabeled date', () => {
+        expect(findExpiryCandidate('MFG 02/2024')).toBeNull();
+    });
+
+    it('does not treat a manufacturing licence number as a date or manufacture date', () => {
+        expect(findManufactureDate('Mfg.Lic.No.:S-MNB/08/30\nMfg.Date\nNOV.2021')).toEqual({
+            date: '2021-11-01',
+            sourceText: 'Mfg.Date NOV.2021',
+        });
+        expect(findExpiryCandidate('Mfg.Lic.No.:S-MNB/08/30\nNOV.2021\nOCT.2023')).toEqual({
+            date: '2023-10-31',
+            sourceText: 'Latest detected date: OCT.2023',
+        });
     });
 
     it('rejects ambiguous numeric day/month dates rather than guessing', () => {
@@ -278,6 +335,60 @@ describe('scanExpiryImage', () => {
 });
 
 describe('scanPackageLabel', () => {
+    it('prefers the nearby batch code over a brand-like value and AI guess', async () => {
+        vi.stubGlobal('Image', class {
+            src = '';
+
+            async decode(): Promise<void> {}
+        });
+        const fetchMock = vi.fn()
+            .mockResolvedValueOnce({
+                ok: true,
+                json: async () => ({
+                    text: [
+                        'Enalapril Maleate Tablets IP5mg.',
+                        'Mfg.Lic.No.:S-MNB/08/30',
+                        'Batch No.',
+                        'Enap-5',
+                        'EXPD-0443',
+                        'Mfg.Date',
+                        'NOV.2021',
+                        'Ethixin',
+                        'OCT.2023',
+                        '36.00',
+                        'Exp.Date:',
+                        'M.R.P.',
+                    ].join('\n'),
+                    confidence: 0.96,
+                }),
+            })
+            .mockResolvedValueOnce({
+                ok: true,
+                json: async () => ({
+                    medicine_name: { value: null, evidence: null },
+                    strength: { value: null, evidence: null },
+                    batch_number: { value: 'Enap-5', evidence: 'Batch No. Enap-5' },
+                    manufactured_on: { value: null, evidence: null },
+                    expiry: { value: null, evidence: null },
+                    package_size: { value: null, evidence: null },
+                    warnings: [],
+                }),
+            });
+        vi.stubGlobal('fetch', fetchMock);
+
+        try {
+            const result = await scanPackageLabel(
+                'data:image/jpeg;base64,aGVsbG8=',
+                'http://localhost:8000/api/v1',
+                'token',
+            );
+
+            expect(result.batchNumber).toBe('EXPD-0443');
+        } finally {
+            vi.unstubAllGlobals();
+        }
+    });
+
     it('uses the labelled OCR batch candidate when AI does not return a batch number', async () => {
         vi.stubGlobal('Image', class {
             src = '';
