@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { scanExpiryImage, scanPackageLabel, type PackageLabelScan } from '../expiryOcr';
+import { extractPackageTextFields, scanExpiryImage, scanPackageLabel, type PackageLabelScan } from '../expiryOcr';
 
 export type MedicineOption = { id: number; name: string; sku: string };
 type BarcodeMedicine = { medicine_id: number; medicine_name: string; medicine_sku: string };
@@ -142,6 +142,7 @@ export default function BatchPackageScanner({ apiBase, token, medicines, disable
     const streamRef = useRef<MediaStream | null>(null);
     const [cameraOn, setCameraOn] = useState(false);
     const [busy, setBusy] = useState(false);
+    const [readingCapturedImage, setReadingCapturedImage] = useState(false);
     const [capturedImage, setCapturedImage] = useState<string | null>(null);
     const [scan, setScan] = useState<PackageLabelScan | null>(null);
     const [barcodeMedicine, setBarcodeMedicine] = useState<BarcodeMedicine | null>(null);
@@ -201,6 +202,7 @@ export default function BatchPackageScanner({ apiBase, token, medicines, disable
         }
 
         setBusy(true);
+        setReadingCapturedImage(false);
         setError('');
         setMessage('');
         try {
@@ -228,8 +230,13 @@ export default function BatchPackageScanner({ apiBase, token, medicines, disable
             );
             const imageUrl = canvas.toDataURL('image/jpeg', 0.95);
             setCapturedImage(imageUrl);
+            setReadingCapturedImage(true);
             if (mode === 'expiry') {
                 const expiryResult = await scanExpiryImage(imageUrl, apiBase, token);
+                const batchNumber = extractPackageTextFields(expiryResult.text).batchNumber;
+                if (batchNumber) {
+                    setRecordBatchNumber(batchNumber);
+                }
                 if (expiryResult.candidate) {
                     setRecordExpiryDate(expiryResult.candidate.date);
                 }
@@ -239,8 +246,8 @@ export default function BatchPackageScanner({ apiBase, token, medicines, disable
                     medicineNameEvidence: previous?.medicineNameEvidence ?? null,
                     strength: previous?.strength ?? null,
                     strengthEvidence: previous?.strengthEvidence ?? null,
-                    batchNumber: previous?.batchNumber ?? null,
-                    batchNumberEvidence: previous?.batchNumberEvidence ?? null,
+                    batchNumber: batchNumber ?? previous?.batchNumber ?? null,
+                    batchNumberEvidence: batchNumber ? null : previous?.batchNumberEvidence ?? null,
                     manufacturedOn: previous?.manufacturedOn ?? null,
                     expiry: expiryResult.candidate,
                     packageSize: previous?.packageSize ?? null,
@@ -312,6 +319,7 @@ export default function BatchPackageScanner({ apiBase, token, medicines, disable
         } catch (scanError) {
             setError(scanError instanceof Error ? scanError.message : 'Package scan failed');
         } finally {
+            setReadingCapturedImage(false);
             setBusy(false);
         }
     }
@@ -389,6 +397,11 @@ export default function BatchPackageScanner({ apiBase, token, medicines, disable
                     </>}
             </div>
             {error && <p className="camera-error" role="alert">{error}</p>}
+            {readingCapturedImage && (
+                <p className="camera-demo-notice" role="status" aria-live="polite">
+                    Image captured. You can move the package away; the scan will continue from the captured image.
+                </p>
+            )}
             {message && <p className="muted" role="status">{message}</p>}
             {scan && (
                 <div className="camera-result">
