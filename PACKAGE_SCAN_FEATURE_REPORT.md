@@ -5,8 +5,9 @@
 This feature uses camera capture, OCR, and optional AI-assisted text structuring
 to identify medicine packaging and prepare a reviewable record containing the
 medicine name, batch number, and expiry date. These scan records are kept
-separate from inventory: scanning or saving a record does not create stock,
-change quantities, or update an inventory batch.
+separate from inventory until a staff member deliberately starts and saves a
+stock entry. Scanning or saving a record alone does not create stock, change
+quantities, or update an inventory batch.
 
 ## User workflow
 
@@ -19,6 +20,12 @@ change quantities, or update an inventory batch.
    identification, but the result remains subject to staff review.
 4. Compare the suggestions with the printed package, edit any incorrect
    values, and explicitly save the scan record.
+5. To receive this lot into inventory, choose **Create stock draft** beside
+   the saved scan. The batch form pre-fills the batch number and expiry date,
+   and selects the medicine only when an unambiguous catalogue match is found.
+6. Verify the prefilled values, choose the medicine if needed, and enter
+   supplier, quantity, and other receipt details. Inventory is updated only
+   after staff explicitly save the batch.
 
 ## Workflow diagram
 
@@ -42,8 +49,14 @@ flowchart TD
     M -->|No| L
     M -->|Yes| N[Save reviewed values through pharmacy-scoped API]
     N --> O[(package_scan_records)]
-    N --> P[Inventory remains unchanged]
-    B -. image and OCR text are not persisted .-> Q[End of scan processing]
+    O --> P{Create stock draft?}
+    P -->|No| Q[Scan record remains separate from inventory]
+    P -->|Yes| R[Open batch form with scan values prefilled]
+    R --> S[Staff verifies scan and enters receipt details]
+    S --> T{Save batch?}
+    T -->|No| U[Inventory remains unchanged]
+    T -->|Yes| V[Create inventory batch and update stock]
+    B -. image and OCR text are not persisted .-> W[Image and OCR text discarded after processing][End of scan processing]
 ```
 
 ## Recognition approach
@@ -52,12 +65,17 @@ flowchart TD
   to provide exact or possible matches. Suggestions are not silently saved.
 - **Batch number:** The parser recognizes common labels including `BATCH`,
   `BATCH NO`, `B.NO`, and `LOT`, including cases where the value is on the next
-  OCR line. If no label is recognized, it looks for a unique alphanumeric code
-  near the MFG/EXP section. Explicit `BATCH`/`B.NO` values take priority over
-  `LOT` values; ambiguous candidates are left for staff to resolve.
+  OCR line. When OCR places multiple alphanumeric values after a label, nearby
+  candidates are compared so a batch-like code can be preferred over a
+  brand-like value. If no label is recognized, it looks for a unique
+  alphanumeric code near the MFG/EXP section. Explicit `BATCH`/`B.NO` values
+  take priority over `LOT` values; ambiguous candidates are left for review.
 - **Expiry date:** Dates are taken from expiry-labelled text rather than
-  manufacturing dates. A month/year expiry is recorded as the last day of that
-  month; ambiguous dates are not guessed.
+  manufacturing dates when the label is readable. If the expiry label is
+  unreadable but multiple dates are detected, the latest date is offered as a
+  reviewable expiry candidate. Date-like text embedded in a manufacturing
+  licence identifier is excluded. A month/year expiry is recorded as the last
+  day of that month; ambiguous dates are not guessed.
 - **Human review:** All three saved values are editable. OCR and AI suggestions
   can be incorrect, so values should be verified against the package.
 
@@ -66,7 +84,10 @@ flowchart TD
 The current implementation automates OCR, barcode and catalogue assistance,
 batch/expiry candidate extraction, and date formatting. A person still positions
 and captures the package, checks or corrects the suggested values, and confirms
-the save.
+the scan save. Moving a saved scan into inventory is an explicit draft workflow:
+the staff member verifies the fields and supplies required receipt details
+before saving a real batch. An unambiguous medicine catalogue match can be
+selected automatically; otherwise the medicine must be selected manually.
 
 A possible future enhancement is confidence-gated processing: automatically
 save only high-confidence scan records and route uncertain or conflicting
@@ -80,7 +101,8 @@ Reviewed scans are saved through pharmacy-scoped package scan endpoints in the
 `package_scan_records` table. The record contains the reviewed medicine name,
 batch number, and expiry date, along with its record ID, pharmacy ownership, and
 creation timestamp. It is not an inventory record and has no stock side
-effects.
+effects. Starting a stock draft does not alter this record or inventory; only
+successfully saving the separate batch form creates or changes inventory.
 
 The captured image and raw OCR text are processed for the scan but are not
 stored as part of the scan record.
@@ -99,6 +121,6 @@ stored as part of the scan record.
 
 ## Verification
 
-The focused OCR suite has 27 passing tests covering labelled and nearby batch
+The focused OCR suite has 29 tests covering labelled and nearby batch
 candidates, ambiguous candidates, OCR/AI fallback behavior, and expiry parsing.
 The frontend production build also succeeds.
