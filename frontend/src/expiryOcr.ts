@@ -143,15 +143,54 @@ function findLabeledDate(
 }
 
 export function findExpiryCandidate(text: string): ExpiryCandidate | null {
-    return findLabeledDate(
+    const labeledCandidate = findLabeledDate(
         text,
-        /\b(?:EXP(?:IRY|IRATION|R)?\.?|USE\s*BEFORE|RERY\s+DATE|(?:SXPRY|SPRY|ERY|DREN|RY)\.?(?=\s*DATE(?:\b|(?:LUL|JUL|WUL)[\s.]*20\d{2})))/i,
+        /\b(?:EXP(?:IRY|IRATION|R)?\.?(?=\b|DATE)|USE\s*BEFORE|RERY\s+DATE|(?:SXPRY|SPRY|ERY|DREN|RY)\.?(?=\s*DATE(?:\b|(?:LUL|JUL|WUL)[\s.]*20\d{2})))/i,
         'end',
     );
+    const datePattern = /\b(?:20\d{2}[-/.]\d{1,2}(?:[-/.]\d{1,2})?|\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}|\d{1,2}[-/.]\d{2,4}|(?:JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC|LUL|WUL|UL)\.?\s*[-/.]?\s*(?:20)?\d{2,4})\b/gi;
+    const dateCandidates = new Map<string, string[]>();
+    if (labeledCandidate) {
+        dateCandidates.set(labeledCandidate.date, [labeledCandidate.sourceText]);
+    }
+    for (const match of text.matchAll(datePattern)) {
+        const precedingIdentifier = text.slice(0, match.index).match(/[A-Z0-9-]+\/$/i)?.[0];
+        if (precedingIdentifier && /[A-Z]/i.test(precedingIdentifier)) {
+            continue;
+        }
+        const date = parseDate(match[0], 'end');
+        if (date) {
+            const evidence = dateCandidates.get(date) ?? [];
+            if (!evidence.includes(match[0])) {
+                dateCandidates.set(date, [...evidence, match[0]]);
+            }
+        }
+    }
+
+    if (dateCandidates.size < 2) {
+        return labeledCandidate;
+    }
+
+    const sortedDates = [...dateCandidates.keys()].sort();
+    const latestDate = sortedDates[sortedDates.length - 1];
+    if (!latestDate) {
+        return labeledCandidate;
+    }
+    if (labeledCandidate?.date === latestDate) {
+        return labeledCandidate;
+    }
+    return {
+        date: latestDate,
+        sourceText: `Latest detected date: ${dateCandidates.get(latestDate)?.join(', ') ?? latestDate}`.slice(0, 128),
+    };
 }
 
 export function findManufactureDate(text: string): ExpiryCandidate | null {
-    return findLabeledDate(text, /\b(?:MFG|MFD|MANUFACTURED)(?:\s*DATE)?\b/i, 'start');
+    return findLabeledDate(
+        text,
+        /\b(?:MFG|MFD|MANUFACTURED)(?:\s*\.?\s*DATE)?\b(?!\s*\.?\s*(?:LIC|LICENCE|LICENSE)\b)/i,
+        'start',
+    );
 }
 
 function findLabelValues(text: string, labelPattern: RegExp): string[] {
@@ -187,19 +226,38 @@ function findBatchNumber(text: string): string | null {
         if (!label) {
             continue;
         }
-        let value = lines[index]
+        const value = lines[index]
             .slice(label.index + label[0].length)
             .replace(/^\s*(?:(?:NO|NUMBER)\.?\s*)?[:#-]?\s*/i, '')
             .trim();
-        let valueOnNextLine = false;
-        if (!value && lines[index + 1] && !nextLineLabel.test(lines[index + 1])) {
-            value = lines[index + 1];
-            valueOnNextLine = true;
+        const isBatchLabel = /\bBATCH\b|B\s*\.?\s*NO/i.test(label[0]);
+        const priority = isBatchLabel ? 2 : 1;
+        const inlineCandidate = value.match(/^[A-Z0-9][A-Z0-9./_-]{0,63}/i)?.[0];
+        if (inlineCandidate) {
+            candidates.push({ value: inlineCandidate, priority });
+            continue;
         }
-        const candidate = value.match(/^[A-Z0-9][A-Z0-9./_-]{0,63}/i)?.[0];
-        if (candidate && (!valueOnNextLine || /\d/.test(candidate))) {
-            const isBatchLabel = /\bBATCH\b|B\s*\.?\s*NO/i.test(label[0]);
-            candidates.push({ value: candidate, priority: isBatchLabel ? 2 : 1 });
+
+        const nearbyCandidates: string[] = [];
+        for (let nextIndex = index + 1; nextIndex < Math.min(lines.length, index + 4); nextIndex += 1) {
+            if (nextLineLabel.test(lines[nextIndex])) {
+                break;
+            }
+            const candidate = lines[nextIndex].match(/^[A-Z0-9][A-Z0-9./_-]{0,63}/i)?.[0];
+            if (candidate && /\d/.test(candidate)) {
+                nearbyCandidates.push(candidate);
+            }
+        }
+        if (nearbyCandidates.length) {
+            const digitCount = Math.max(...nearbyCandidates.map((candidate) => (candidate.match(/\d/g) ?? []).length));
+            const digitCandidates = nearbyCandidates.filter(
+                (candidate) => (candidate.match(/\d/g) ?? []).length === digitCount,
+            );
+            const longestLength = Math.max(...digitCandidates.map((candidate) => candidate.length));
+            const bestCandidates = [...new Set(digitCandidates.filter((candidate) => candidate.length === longestLength))];
+            if (bestCandidates.length === 1) {
+                candidates.push({ value: bestCandidates[0], priority });
+            }
         }
     }
     if (candidates.length) {
