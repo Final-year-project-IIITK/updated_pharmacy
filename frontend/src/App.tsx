@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Chart, LineController, LineElement, PointElement, LinearScale, CategoryScale, Tooltip, Legend, Filler } from 'chart.js';
 import { Line } from 'react-chartjs-2';
-import BatchPackageScanner from './components/BatchPackageScanner';
+import BatchPackageScanner, { exactMedicineMatch } from './components/BatchPackageScanner';
 import InventoryCamera from './components/InventoryCamera';
 
 Chart.register(LineController, LineElement, PointElement, LinearScale, CategoryScale, Tooltip, Legend, Filler);
@@ -1347,6 +1347,30 @@ export default function App() {
         setStatus('Package scan saved separately. Inventory was not changed.');
     }
 
+    function startBatchFromPackageScan(record: PackageScanRecord) {
+        const matchedMedicine = record.medicine_name
+            ? exactMedicineMatch(record.medicine_name, dashboardData?.medicines ?? [])
+            : null;
+        setEditingBatchId(null);
+        setBatchForm({
+            ...emptyBatchForm,
+            medicine_id: matchedMedicine ? String(matchedMedicine.id) : '',
+            batch_number: record.batch_number ?? '',
+            expiry_date: record.expiry_date ?? emptyBatchForm.expiry_date,
+        });
+        if (matchedMedicine) {
+            setSelectedMedicineId(matchedMedicine.id);
+        }
+        navigate('batches');
+
+        const expiryWarning = record.expiry_date && record.expiry_date <= emptyBatchForm.received_on
+            ? ' The scanned expiry is not after the default received date; review the dates before saving.'
+            : '';
+        setStatus(matchedMedicine
+            ? `Stock draft opened for ${matchedMedicine.name}. Verify the scanned fields and enter supplier and quantity before saving.${expiryWarning}`
+            : `Stock draft opened. Select the matching catalogue medicine and enter supplier and quantity before saving.${expiryWarning}`);
+    }
+
     async function deleteBatch(id: number) {
         if (!token || !window.confirm('Delete this batch?')) {
             return;
@@ -1754,6 +1778,7 @@ export default function App() {
                                         <th>Medicine name</th>
                                         <th>Batch number</th>
                                         <th>Expiry date</th>
+                                        <th>Action</th>
                                     </tr>
                                 </thead>
                                 <tbody>
@@ -1762,10 +1787,15 @@ export default function App() {
                                             <td>{record.medicine_name || 'Not recorded'}</td>
                                             <td>{record.batch_number || 'Not recorded'}</td>
                                             <td>{record.expiry_date || 'Not recorded'}</td>
+                                            <td>
+                                                <button className="secondary inline" onClick={() => startBatchFromPackageScan(record)}>
+                                                    Create stock draft
+                                                </button>
+                                            </td>
                                         </tr>
                                     ))}
                                     {!packageScanRecordsLoading && !packageScanRecordsError && !packageScanRecords.length && (
-                                        <tr><td colSpan={3}>No package scans saved yet.</td></tr>
+                                        <tr><td colSpan={4}>No package scans saved yet.</td></tr>
                                     )}
                                 </tbody>
                             </table>
